@@ -3,6 +3,7 @@ import { YtDlpOutput } from "../types/ytdlp";
 import { metadataCache, createCacheKey } from "./cache.service";
 import { resolveYtDlp } from "../utils/binaries";
 import { buildMetadataYtDlpArgs } from "../utils/yt-dlp-args";
+import { killProcessTree } from "../utils/process-kill";
 
 /** In-flight fetches keyed by cache key — collapses concurrent cold misses */
 const inflight = new Map<string, Promise<YtDlpOutput>>();
@@ -39,7 +40,9 @@ export const metadataService = {
         const ytArgs = buildMetadataYtDlpArgs(["-j", url]);
 
         return new Promise((resolve, reject) => {
-            const yt = spawn(ytDlpPath, ytArgs);
+            const yt = spawn(ytDlpPath, ytArgs, {
+                detached: process.platform !== "win32",
+            });
             let jsonData = "";
             let errorData = "";
             let settled = false;
@@ -52,7 +55,7 @@ export const metadataService = {
             };
 
             const timer = setTimeout(() => {
-                yt.kill();
+                killProcessTree(yt.pid);
                 finish(() =>
                     reject(new Error(`yt-dlp metadata timed out after ${METADATA_TIMEOUT_MS}ms`))
                 );

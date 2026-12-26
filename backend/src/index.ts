@@ -4,6 +4,7 @@ import { app } from "./app";
 import { PORT, UPLOADS_DIR } from "./constants";
 import { dbService } from "./services/db.service";
 import { storageService } from "./services/storage.service";
+import { deleteJobArtifacts } from "./utils/job-files";
 
 async function cleanupOldJobsAndFiles() {
   const cutoffMs = Date.now() - 24 * 60 * 60 * 1000;
@@ -87,8 +88,24 @@ async function cleanupTask() {
   }
 }
 
+async function failAbandonedJobs() {
+  const abandoned = await dbService.failAbandonedJobs(
+    "Server restarted while this clip was processing. Please retry."
+  );
+  for (const job of abandoned) {
+    await deleteJobArtifacts(job.id);
+    if (job.storage_path) {
+      await storageService.deleteFile(job.storage_path).catch(() => undefined);
+    }
+  }
+  if (abandoned.length > 0) {
+    console.log(`Marked ${abandoned.length} abandoned clip job(s) as failed after restart`);
+  }
+}
+
 app.listen(PORT, () => {
   console.log(`Server is running on port ${PORT}`);
+  failAbandonedJobs().catch((err) => console.error("Abandoned job recovery failed:", err));
   cleanupTask();
   setInterval(cleanupTask, 60 * 60 * 1000).unref?.();
 });

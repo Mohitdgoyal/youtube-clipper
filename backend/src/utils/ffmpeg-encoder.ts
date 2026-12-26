@@ -11,6 +11,11 @@ export type EncoderConfig = {
     audioArgs: string[];
 };
 
+export type ResolvedEncoder = EncoderConfig & {
+    codecId: CodecId;
+    container: "mp4" | "webm";
+};
+
 const codecCache = new Map<string, EncoderConfig>();
 let cachedH264: EncoderConfig | null = null;
 
@@ -101,11 +106,16 @@ export function getVideoEncoder(): EncoderConfig {
     return cachedH264;
 }
 
-/** Get probed video/audio encoder configuration for a specific codec (H.264, VP9, or AV1) */
-export function getCodecEncoder(codecId: CodecId = "h264"): EncoderConfig {
-    if (codecId === "h264") return getVideoEncoder();
+const resolvedCache = new Map<string, ResolvedEncoder>();
 
-    if (codecCache.has(codecId)) return codecCache.get(codecId)!;
+/** Get probed video/audio encoder configuration for a specific codec (H.264, VP9, or AV1) */
+export function getCodecEncoder(codecId: CodecId = "h264"): ResolvedEncoder {
+    if (codecId === "h264") {
+        return { ...getVideoEncoder(), codecId: "h264", container: "mp4" };
+    }
+
+    const cached = resolvedCache.get(codecId);
+    if (cached) return cached;
 
     const ffmpeg = resolveFfmpeg();
     const config = CODEC_CONFIGS[codecId] || CODEC_CONFIGS.h264;
@@ -119,14 +129,24 @@ export function getCodecEncoder(codecId: CodecId = "h264"): EncoderConfig {
 
     if (probeEncoder(ffmpeg, targetCfg)) {
         console.log(`FFmpeg ${codecId} encoder: ${targetCfg.encoder} (probe ok)`);
+        const resolved: ResolvedEncoder = {
+            ...targetCfg,
+            codecId,
+            container: config.container,
+        };
+        resolvedCache.set(codecId, resolved);
         codecCache.set(codecId, targetCfg);
-        return targetCfg;
+        return resolved;
     }
 
-    console.warn(`FFmpeg ${codecId} encoder ${targetCfg.encoder} failed probe; falling back to H.264`);
-    const fallback = getVideoEncoder();
+    console.warn(`FFmpeg ${codecId} encoder ${targetCfg.encoder} failed probe; falling back to H.264 MP4`);
+    const fallback: ResolvedEncoder = {
+        ...getVideoEncoder(),
+        codecId: "h264",
+        container: "mp4",
+    };
+    resolvedCache.set(codecId, fallback);
     codecCache.set(codecId, fallback);
-    
     return fallback;
 }
 

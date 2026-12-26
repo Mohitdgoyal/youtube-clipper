@@ -20,12 +20,17 @@ import { ThemeToggle } from "@/components/ui/theme-toggle";
 
 const SESSION_USER = { id: "personal-user", name: "Personal User" };
 
-async function triggerDownload(filename: string, signedUrl: string | null | undefined, jobId: string) {
+function clipExtension(codec: string, storagePath?: string | null) {
+  if (storagePath?.toLowerCase().endsWith(".webm")) return "webm";
+  if (storagePath?.toLowerCase().endsWith(".mp4")) return "mp4";
+  return codec === "vp9" ? "webm" : "mp4";
+}
+
+async function triggerDownload(filename: string, _signedUrl: string | null | undefined, jobId: string) {
   const proxyHref = `/api/clip/${jobId}/download?filename=${encodeURIComponent(filename)}`;
-  const downloadUrl = signedUrl || proxyHref;
 
   const anchor = document.createElement("a");
-  anchor.href = downloadUrl;
+  anchor.href = proxyHref;
   anchor.download = filename;
   anchor.rel = "noopener";
   document.body.appendChild(anchor);
@@ -64,6 +69,10 @@ export default function Editor() {
   const activeJobIdsRef = useRef<Set<string>>(new Set());
   const stopBulkRef = useRef(false);
   const waitAbortRefs = useRef<Map<number, AbortController>>(new Map());
+  const selectedCodecRef = useRef(selectedCodec);
+  useEffect(() => {
+    selectedCodecRef.current = selectedCodec;
+  }, [selectedCodec]);
 
   const clearProgressTimer = useCallback(() => {
     if (progressTimer.current) {
@@ -79,12 +88,12 @@ export default function Editor() {
     progressTimer.current = setTimeout(() => setProgress(next), 150);
   }, [clearProgressTimer]);
 
-  const handleCodecChange = (newCodec: string) => {
+  const handleCodecChange = useCallback((newCodec: string) => {
     setSelectedCodec(newCodec);
     setSelectedFormat(""); // Reset format to "Best available" on codec switch
     const codecFormats = formatsByCodec[newCodec] || formatsByCodec.h264 || [];
     setFormats(codecFormats);
-  };
+  }, [formatsByCodec]);
 
   useEffect(() => {
     return () => clearProgressTimer();
@@ -123,14 +132,17 @@ export default function Editor() {
           const nextFormats = data.formats || [];
           const byCodec = data.formatsByCodec || { h264: nextFormats, vp9: [], av1: [] };
           const avail = data.availableCodecs || ["h264"];
+          const codecStillAvailable = avail.includes(selectedCodecRef.current);
+          const nextCodec = codecStillAvailable ? selectedCodecRef.current : (avail[0] || "h264");
 
           setMetadata({ title: data.title });
           setFormatsByCodec(byCodec);
           setAvailableCodecs(avail);
           setStoryboards(data.storyboards || null);
+          if (!codecStillAvailable) setSelectedCodec(nextCodec);
 
           // Default formats to selected codec
-          const currentCodecFormats = byCodec[selectedCodec] || nextFormats;
+          const currentCodecFormats = byCodec[nextCodec] || nextFormats;
           setFormats(currentCodecFormats);
           setSelectedFormat("");
 
@@ -148,6 +160,7 @@ export default function Editor() {
           }
         } else {
           toast.error("Could not load video info. Check the URL and try again.");
+          setMetadata({});
           setFormats([]);
           setSelectedFormat("");
           setStoryboards(null);
@@ -157,6 +170,9 @@ export default function Editor() {
         if ((error as Error).name === "AbortError") return;
         console.error("Error fetching metadata:", error);
         toast.error("Could not load video info.");
+        setMetadata({});
+        setFormats([]);
+        setStoryboards(null);
       } finally {
         if (!controller.signal.aborted) setIsMetadataLoading(false);
       }
@@ -167,7 +183,7 @@ export default function Editor() {
       clearTimeout(timer);
       controller.abort();
     };
-  }, [url, selectedCodec]);
+  }, [url]);
 
   const handleCancel = useCallback(async () => {
     stopBulkRef.current = true;
@@ -178,7 +194,7 @@ export default function Editor() {
     
     const ids = Array.from(activeJobIdsRef.current);
     if (ids.length === 0) {
-      toast.message("Cancelled");
+      toast.message("Cancelling...");
       return;
     }
 
@@ -221,8 +237,6 @@ export default function Editor() {
     activeJobIdsRef.current.clear();
     waitAbortRefs.current.clear();
 
-    const ext = selectedCodec === "vp9" ? "webm" : "mp4";
-
     const lineStatuses: BulkLineStatus[] = jobsToProcess.map((j) => ({
       start: j.start,
       end: j.end,
@@ -244,7 +258,7 @@ export default function Editor() {
     };
 
     try {
-      const CONCURRENCY = 5;
+      const CONCURRENCY = 4;
       let jobIndex = 0;
 
       const processWorker = async () => {
@@ -315,6 +329,7 @@ export default function Editor() {
             }, { signal: waitAbort.signal });
 
             const safeTitle = (metadata.title || "clip").replace(/[\\/:"*?<>|]/g, "_");
+            const ext = clipExtension(selectedCodec, ready.storagePath);
             const filename = `${safeTitle} - ${job.start.replace(/:/g, ".")}-${job.end.replace(/:/g, ".")}.${ext}`;
             
             patchLine(i, { status: "ready", progress: 100 });
@@ -396,9 +411,104 @@ export default function Editor() {
     const item = bulkLineStatuses[index];
     if (!item || !item.jobId) return;
     const safeTitle = (metadata.title || "clip").replace(/[\\/:"*?<>|]/g, "_");
-    const ext = selectedCodec === "vp9" ? "webm" : "mp4";
+    const ext = clipExtension(selectedCodec);
     const filename = `${safeTitle} - ${item.start.replace(/:/g, ".")}-${item.end.replace(/:/g, ".")}.${ext}`;
     triggerDownload(filename, null, item.jobId);
+  };
+
+  const handleRetryBulkClip = async (index: number) => {
+    const item = bulkLineStatuses[index];
+    if (!item || item.status !== "error") return;
+    if (timeToSeconds(item.end) <= timeToSeconds(item.start)) {
+      toast.error("End time must be after start time");
+      return;
+    }
+
+    setBulkLineStatuses((prev) => {
+      const next = [...prev];
+      next[index] = { ...next[index], status: "running", error: undefined, progress: 0, stage: "queued" };
+      return next;
+    });
+
+    try {
+      const kickoff = await fetch("/api/clip", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({
+          url,
+          startTime: item.start,
+          endTime: item.end,
+          subtitles: addSubs,
+          formatId: selectedFormat,
+          codec: selectedCodec,
+          userId: SESSION_USER.id,
+        }),
+      });
+
+      if (!kickoff.ok) {
+        const errorText = await kickoff.text();
+        let errorMsg = "Failed to start processing";
+        try {
+          const errorJson = JSON.parse(errorText);
+          errorMsg = errorJson.error || errorMsg;
+        } catch {
+          if (errorText.length > 0) errorMsg = errorText;
+        }
+        throw new Error(errorMsg);
+      }
+
+      const { id } = await kickoff.json();
+      activeJobIdsRef.current.add(id);
+      setBulkLineStatuses((prev) => {
+        const next = [...prev];
+        next[index] = { ...next[index], jobId: id };
+        return next;
+      });
+
+      const waitAbort = new AbortController();
+      waitAbortRefs.current.set(index, waitAbort);
+
+      const ready = await waitForJob(id, (pData) => {
+        setBulkLineStatuses((prev) => {
+          const next = [...prev];
+          next[index] = { ...next[index], progress: pData.progress, stage: pData.stage || undefined };
+          return next;
+        });
+      }, { signal: waitAbort.signal });
+
+      const safeTitle = (metadata.title || "clip").replace(/[\\/:"*?<>|]/g, "_");
+      const ext = clipExtension(selectedCodec, ready.storagePath);
+      const filename = `${safeTitle} - ${item.start.replace(/:/g, ".")}-${item.end.replace(/:/g, ".")}.${ext}`;
+      setBulkLineStatuses((prev) => {
+        const next = [...prev];
+        next[index] = { ...next[index], status: "ready", progress: 100, jobId: id };
+        return next;
+      });
+      triggerDownload(filename, ready.url, id);
+    } catch (err: unknown) {
+      if (err instanceof JobCancelledError) {
+        setBulkLineStatuses((prev) => {
+          const next = [...prev];
+          next[index] = { ...next[index], status: "cancelled", error: "Cancelled" };
+          return next;
+        });
+        return;
+      }
+      const raw = err instanceof Error ? err.message : "Failed to create clip";
+      const friendly = raw.includes("ERROR:")
+        ? raw.split("ERROR:").pop()!.trim().slice(0, 180)
+        : raw.length > 220
+          ? `${raw.slice(0, 200)}…`
+          : raw;
+      setBulkLineStatuses((prev) => {
+        const next = [...prev];
+        next[index] = { ...next[index], status: "error", error: friendly };
+        return next;
+      });
+      toast.error(`${item.start}–${item.end}: ${friendly}`);
+    } finally {
+      waitAbortRefs.current.delete(index);
+    }
   };
 
   const handleCancelBulkClip = async (index: number) => {
@@ -462,6 +572,7 @@ export default function Editor() {
             isBulk={isBulk} setIsBulk={setIsBulk} bulkTimestamps={bulkTimestamps} setBulkTimestamps={setBulkTimestamps}
             bulkLineStatuses={bulkLineStatuses}
             onCancelBulkClip={handleCancelBulkClip}
+            onRetryBulkClip={handleRetryBulkClip}
             onDownloadBulkClip={handleDownloadBulkClip}
             cookieWarning={cookieWarning}
             progress={progress}

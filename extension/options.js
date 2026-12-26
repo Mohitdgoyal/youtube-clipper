@@ -3,7 +3,6 @@ const status = document.getElementById('status');
 
 function load() {
   try {
-    // Prefer youtube.com localStorage when available; also keep chrome.storage
     chrome.storage.sync.get(['clipperAppBase'], (data) => {
       input.value = data.clipperAppBase || '';
     });
@@ -20,22 +19,6 @@ document.getElementById('save').addEventListener('click', () => {
   }
 
   chrome.storage.sync.set({ clipperAppBase: value }, () => {
-    // Mirror into active YouTube tab localStorage when possible
-    chrome.tabs.query({ url: '*://*.youtube.com/*' }, (tabs) => {
-      for (const tab of tabs) {
-        if (!tab.id) continue;
-        chrome.scripting.executeScript({
-          target: { tabId: tab.id },
-          func: (base) => {
-            try {
-              if (base) localStorage.setItem('clipperAppBase', base);
-              else localStorage.removeItem('clipperAppBase');
-            } catch (_) { /* ignore */ }
-          },
-          args: [value],
-        }).catch(() => undefined);
-      }
-    });
     status.textContent = value ? `Saved: ${value}` : 'Cleared — using automatic defaults.';
   });
 });

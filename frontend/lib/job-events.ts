@@ -14,6 +14,9 @@ export class JobCancelledError extends Error {
   }
 }
 
+/** Backend jobs time out at 30 minutes; allow queue wait on top of that. */
+const DEFAULT_WAIT_MS = 40 * 60 * 1000;
+
 function isTerminalSuccess(status: string) {
   return status === "ready";
 }
@@ -34,10 +37,12 @@ function isCancelled(status: string) {
 export function waitForJob(
   id: string,
   onUpdate: (data: JobStatusEvent) => void,
-  options?: { signal?: AbortSignal }
+  options?: { signal?: AbortSignal; timeoutMs?: number }
 ): Promise<JobStatusEvent> {
+  const timeoutMs = options?.timeoutMs ?? DEFAULT_WAIT_MS;
+
   if (typeof EventSource === "undefined") {
-    return pollForJob(id, onUpdate, options?.signal);
+    return pollForJob(id, onUpdate, options?.signal, timeoutMs);
   }
 
   return new Promise((resolve, reject) => {
@@ -50,10 +55,15 @@ export function waitForJob(
     const settle = (fn: () => void) => {
       if (settled) return;
       settled = true;
+      clearTimeout(timeoutId);
       es.close();
       options?.signal?.removeEventListener("abort", onClientAbort);
       fn();
     };
+
+    const timeoutId = setTimeout(() => {
+      settle(() => reject(new Error("Timed out waiting for clip job")));
+    }, timeoutMs);
 
     const onClientAbort = () => {
       settle(() => reject(new JobCancelledError("Cancelled by user")));
@@ -98,7 +108,7 @@ export function waitForJob(
         return;
       }
       settle(() => {
-        pollForJob(id, onUpdate, options?.signal).then(resolve, reject);
+        pollForJob(id, onUpdate, options?.signal, timeoutMs).then(resolve, reject);
       });
     };
   });
@@ -107,12 +117,17 @@ export function waitForJob(
 async function pollForJob(
   id: string,
   onUpdate: (data: JobStatusEvent) => void,
-  signal?: AbortSignal
+  signal?: AbortSignal,
+  timeoutMs = DEFAULT_WAIT_MS
 ): Promise<JobStatusEvent> {
   let delay = 1000;
+  const deadline = Date.now() + timeoutMs;
   for (;;) {
     if (signal?.aborted) {
       throw new JobCancelledError("Cancelled by user");
+    }
+    if (Date.now() >= deadline) {
+      throw new Error("Timed out waiting for clip job");
     }
     const res = await fetch(`/api/clip/${id}`);
     if (!res.ok) {

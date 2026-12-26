@@ -5,19 +5,27 @@
  * 3) https://clippa.in otherwise
  */
 let cachedStorageBase = null;
+let storageReady = Promise.resolve();
+
 try {
     if (typeof chrome !== 'undefined' && chrome.storage?.sync) {
-        chrome.storage.sync.get(['clipperAppBase'], (data) => {
-            if (data?.clipperAppBase && /^https?:\/\//i.test(data.clipperAppBase)) {
-                cachedStorageBase = data.clipperAppBase.replace(/\/$/, '');
-            }
+        storageReady = new Promise((resolve) => {
+            chrome.storage.sync.get(['clipperAppBase'], (data) => {
+                if (data?.clipperAppBase && /^https?:\/\//i.test(data.clipperAppBase)) {
+                    cachedStorageBase = data.clipperAppBase.replace(/\/$/, '');
+                }
+                resolve();
+            });
+        });
+        chrome.storage.onChanged.addListener((changes, area) => {
+            if (area !== 'sync' || !changes.clipperAppBase) return;
+            const next = changes.clipperAppBase.newValue;
+            cachedStorageBase = next && /^https?:\/\//i.test(next) ? String(next).replace(/\/$/, '') : null;
         });
     }
 } catch (_) { /* ignore */ }
 
-function getAppBase() {
-    if (cachedStorageBase) return cachedStorageBase;
-
+function getDefaultAppBase() {
     try {
         if (typeof chrome !== 'undefined' && chrome.runtime?.getManifest) {
             const manifest = chrome.runtime.getManifest();
@@ -30,6 +38,11 @@ function getAppBase() {
     }
 
     return 'https://clippa.in';
+}
+
+function getAppBase() {
+    if (cachedStorageBase) return cachedStorageBase;
+    return getDefaultAppBase();
 }
 
 function findActionsRow() {
@@ -50,7 +63,8 @@ function addClipButton() {
     const btn = document.createElement('button');
     btn.id = 'clipper-btn';
     btn.innerText = '✂️ Clip';
-    btn.onclick = () => {
+    btn.onclick = async () => {
+        await storageReady;
         const videoUrl = window.location.href;
         const targetUrl = `${getAppBase()}?url=${encodeURIComponent(videoUrl)}`;
         window.open(targetUrl, '_blank');

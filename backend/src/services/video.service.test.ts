@@ -32,4 +32,19 @@ describe("adjustSubtitleTimestamps", () => {
         const content = fs.readFileSync(outputPath, "utf-8");
         expect(content).toContain("00:00:30.000 --> 00:00:35.000");
     });
+
+    test("clamps cues that overlap the section pad and drops cues that end before zero", async () => {
+        fs.writeFileSync(
+            inputPath,
+            "WEBVTT\n\n00:00:00.500 --> 00:00:01.500\nToo early\n\n00:00:01.000 --> 00:00:03.000\nOverlap\n\n00:00:04.000 --> 00:00:05.000\nKeep\n",
+            "utf-8"
+        );
+        await adjustSubtitleTimestamps(inputPath, outputPath, "00:00:02.000");
+        const content = fs.readFileSync(outputPath, "utf-8");
+        expect(content).not.toContain("Too early");
+        expect(content).toContain("00:00:00.000 --> 00:00:01.000");
+        expect(content).toContain("Overlap");
+        expect(content).toContain("00:00:02.000 --> 00:00:03.000");
+        expect(content).toContain("Keep");
+    });
 });

@@ -1,10 +1,10 @@
-import { spawn, execFile } from "child_process";
+import { spawn } from "child_process";
 import path from "path";
 import fs from "fs";
 import { UPLOADS_DIR, BUFFER_SIZE, ARIA2C_CONNECTIONS, CONCURRENT_FRAGMENTS } from "../constants";
 import { timeToSeconds, secondsToTime } from "../utils/time";
 import { resolveYtDlp, resolveFfmpeg, resolveAria2c } from "../utils/binaries";
-import { getVideoEncoder } from "../utils/ffmpeg-encoder";
+import { killProcessTree } from "../utils/process-kill";
 import { needsPreciseCut } from "../utils/time-precision";
 import {
     buildClipYtDlpArgs,
@@ -27,20 +27,38 @@ export type ClipDownloadResult = {
     needsPostProcess: boolean;
 };
 
+const VTT_TIMESTAMP =
+    /^(\d{1,2}:\d{2}:\d{2}\.\d{3}|\d{2}:\d{2}\.\d{3}) --> (\d{1,2}:\d{2}:\d{2}\.\d{3}|\d{2}:\d{2}\.\d{3})/;
+
 export async function adjustSubtitleTimestamps(inputPath: string, outputPath: string, startTime: string): Promise<void> {
     const startSeconds = timeToSeconds(startTime);
     const content = await fs.promises.readFile(inputPath, "utf-8");
+    const blocks = content.split(/\r?\n\r?\n/);
+    const kept: string[] = [];
 
-    const timestampRegex = /(\d{1,2}:\d{2}:\d{2}\.\d{3}|\d{2}:\d{2}\.\d{3}) --> (\d{1,2}:\d{2}:\d{2}\.\d{3}|\d{2}:\d{2}\.\d{3})/g;
+    for (const block of blocks) {
+        const lines = block.split(/\r?\n/);
+        const tsIndex = lines.findIndex((line) => VTT_TIMESTAMP.test(line));
+        if (tsIndex < 0) {
+            if (block.trim()) kept.push(block);
+            continue;
+        }
 
-    const adjustedContent = content.replace(timestampRegex, (match, start, end) => {
-        const startSec = timeToSeconds(start) - startSeconds;
-        const endSec = timeToSeconds(end) - startSeconds;
-        if (startSec < 0) return match;
-        return `${secondsToTime(startSec)} --> ${secondsToTime(endSec)}`;
-    });
+        const match = lines[tsIndex].match(VTT_TIMESTAMP);
+        if (!match) {
+            kept.push(block);
+            continue;
+        }
 
-    await fs.promises.writeFile(outputPath, adjustedContent, "utf-8");
+        let startSec = timeToSeconds(match[1]) - startSeconds;
+        const endSec = timeToSeconds(match[2]) - startSeconds;
+        if (endSec <= 0) continue;
+        if (startSec < 0) startSec = 0;
+        lines[tsIndex] = `${secondsToTime(startSec)} --> ${secondsToTime(endSec)}`;
+        kept.push(lines.join("\n"));
+    }
+
+    await fs.promises.writeFile(outputPath, kept.join("\n\n") + (kept.length ? "\n" : ""), "utf-8");
 }
 
 function parseFfmpegTimeSeconds(raw: string): number | null {
@@ -84,23 +102,6 @@ function feedYtDlpOutput(chunk: string, sectionDurationSec: number, state: { rem
     state.remainder = lines.pop() || "";
     for (const line of lines) {
         if (line.trim()) parseDownloadProgress(line, sectionDurationSec, onProgress);
-    }
-}
-
-function killProcessTree(pid: number | undefined) {
-    if (!pid) return;
-    if (process.platform === "win32") {
-        execFile("taskkill", ["/pid", String(pid), "/T", "/F"], () => undefined);
-        return;
-    }
-    try {
-        process.kill(-pid, "SIGTERM");
-    } catch {
-        try {
-            process.kill(pid, "SIGTERM");
-        } catch {
-            /* ignore */
-        }
     }
 }
 
@@ -358,10 +359,12 @@ export const videoService = {
         const { subtitles, subPath, codecId = "h264", signal, onProgress, durationSeconds, cutStartSec = 0 } = options;
         if (signal?.aborted) throw new Error("Aborted");
 
-        const codec = CODEC_CONFIGS[codecId] || CODEC_CONFIGS.h264;
-        const isWebM = codec.container === "webm";
+        const requested = CODEC_CONFIGS[codecId] || CODEC_CONFIGS.h264;
         const ffmpegPath = resolveFfmpeg();
         const burnSubs = !!(subtitles && subPath && fs.existsSync(subPath));
+        const encodePlan = burnSubs ? getCodecEncoder(codecId) : null;
+        const outputContainer = encodePlan?.container ?? requested.container;
+        const isWebM = outputContainer === "webm";
         const ffmpegArgs = ["-y", "-hwaccel", "auto"];
 
         if (cutStartSec > 0) {
@@ -373,18 +376,17 @@ export const videoService = {
             ffmpegArgs.push("-t", durationSeconds.toFixed(3));
         }
 
-        if (burnSubs) {
+        if (burnSubs && encodePlan) {
             const escapedSub = subPath!
                 .replace(/\\/g, "/")
                 .replace(/:/g, "\\:")
                 .replace(/'/g, "\\'");
-            const { encoder, videoArgs, audioEncoder, audioArgs } = getCodecEncoder(codecId);
             ffmpegArgs.push(
                 "-vf", `subtitles='${escapedSub}'`,
-                "-c:v", encoder,
-                ...videoArgs,
-                "-c:a", audioEncoder,
-                ...audioArgs,
+                "-c:v", encodePlan.encoder,
+                ...encodePlan.videoArgs,
+                "-c:a", encodePlan.audioEncoder,
+                ...encodePlan.audioArgs,
             );
         } else if (isWebM) {
             // WebM CANNOT stream copy AAC audio! Must re-encode audio to Opus even during video copy pass
@@ -399,13 +401,15 @@ export const videoService = {
         }
 
         // -movflags +faststart is ONLY valid for MP4 containers!
-        if (codec.container === "mp4") {
+        if (outputContainer === "mp4") {
             ffmpegArgs.push("-movflags", "+faststart");
         }
 
         ffmpegArgs.push(outputPath);
 
-        const ff = spawn(ffmpegPath, ffmpegArgs);
+        const ff = spawn(ffmpegPath, ffmpegArgs, {
+            detached: process.platform !== "win32",
+        });
         if (onProgress) onProgress(burnSubs ? 50 : 90);
 
         let remainder = "";
@@ -443,5 +447,7 @@ export const videoService = {
                 reject(err);
             });
         });
+
+        return { codecId: encodePlan?.codecId ?? codecId, container: outputContainer };
     }
 };

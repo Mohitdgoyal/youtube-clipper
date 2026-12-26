@@ -1,6 +1,6 @@
 "use client";
 
-import React, { useState, useEffect, useRef } from "react";
+import React, { useState, useEffect, useRef, useMemo } from "react";
 import { secondsToTime } from "@/lib/utils";
 
 export interface StoryboardSpec {
@@ -15,8 +15,19 @@ export interface StoryboardSpec {
 
 interface ThumbnailStripProps {
     duration: number;
-    storyboards?: StoryboardSpec[] | Record<string, StoryboardSpec>;
+    storyboards?: StoryboardSpec[] | Record<string, StoryboardSpec> | null;
     trackRef: React.RefObject<HTMLDivElement | null>;
+}
+
+function pickBestSpec(
+    storyboards: StoryboardSpec[] | Record<string, StoryboardSpec> | null | undefined,
+    duration: number
+): StoryboardSpec | null {
+    if (!storyboards || duration <= 0) return null;
+    const specList = Array.isArray(storyboards) ? storyboards : Object.values(storyboards);
+    const bestSpec = specList[specList.length - 1];
+    if (!bestSpec || !bestSpec.url) return null;
+    return bestSpec;
 }
 
 export function ThumbnailStrip({ duration, storyboards, trackRef }: ThumbnailStripProps) {
@@ -25,30 +36,24 @@ export function ThumbnailStrip({ duration, storyboards, trackRef }: ThumbnailStr
     const tooltipRef = useRef<HTMLDivElement>(null);
     const bgRef = useRef<HTMLDivElement>(null);
     const timeRef = useRef<HTMLSpanElement>(null);
-
-    if (!storyboards || duration <= 0) return null;
-
-    const specList = Array.isArray(storyboards) ? storyboards : Object.values(storyboards);
-    const bestSpec = specList[specList.length - 1];
-    if (!bestSpec || !bestSpec.url) return null;
+    const bestSpec = useMemo(() => pickBestSpec(storyboards, duration), [storyboards, duration]);
 
     useEffect(() => {
+        if (!bestSpec) return;
         const track = trackRef.current;
         if (!track) return;
 
-        // Memoize values outside the high-frequency mousemove handler
         const width = bestSpec.width || 800;
         const height = bestSpec.height || 450;
         const cols = bestSpec.cols || 5;
         const rows = bestSpec.rows || 5;
         const count = bestSpec.count || 100;
         const interval = bestSpec.interval || (duration / count);
-        
+
         const thumbW = Math.round(width / cols);
         const thumbH = Math.round(height / rows);
         const thumbsPerSheet = cols * rows;
 
-        // Pre-compute URL template type
         let urlTemplateType = 0; // 0: no match, 1: $N, 2: %d, 3: (M)\d+(\.\w+)
         if (bestSpec.url.includes("$N")) urlTemplateType = 1;
         else if (bestSpec.url.includes("%d")) urlTemplateType = 2;
@@ -57,7 +62,7 @@ export function ThumbnailStrip({ duration, storyboards, trackRef }: ThumbnailStr
         const handleMouseMove = (e: MouseEvent) => {
             const rect = track.getBoundingClientRect();
             const x = Math.max(0, Math.min(rect.width, e.clientX - rect.left));
-            const pct = x / rect.width;
+            const pct = rect.width > 0 ? x / rect.width : 0;
             const hoverTime = pct * duration;
 
             const thumbIndex = Math.floor(hoverTime / (interval || 5));
@@ -109,6 +114,8 @@ export function ThumbnailStrip({ duration, storyboards, trackRef }: ThumbnailStr
             track.removeEventListener("mouseleave", handleMouseLeave);
         };
     }, [trackRef, duration, bestSpec]);
+
+    if (!bestSpec) return null;
 
     return (
         <div className="relative w-full pointer-events-none">

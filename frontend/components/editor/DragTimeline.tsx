@@ -1,7 +1,7 @@
 "use client";
 
 import * as React from "react";
-import { useState, useRef, useCallback, useEffect } from "react";
+import { useState, useRef, useCallback } from "react";
 import { cn, timeToSeconds, secondsToTime } from "@/lib/utils";
 import { ThumbnailStrip, type StoryboardSpec } from "@/components/editor/ThumbnailStrip";
 
@@ -12,7 +12,7 @@ interface DragTimelineProps {
     onValueChange: (start: string, end: string) => void;
     className?: string;
     videoId?: string;
-    storyboards?: StoryboardSpec[] | Record<string, StoryboardSpec>;
+    storyboards?: StoryboardSpec[] | Record<string, StoryboardSpec> | null;
 }
 
 export function DragTimeline({
@@ -28,7 +28,8 @@ export function DragTimeline({
     const [isDragging, setIsDragging] = useState<"start" | "end" | "create" | null>(null);
     const dragAnchorRef = useRef<number>(0);
 
-    const safeDuration = duration > 0 ? duration : 100;
+    const timelineReady = duration > 0;
+    const safeDuration = timelineReady ? duration : 1;
     const step = safeDuration < 5 ? 0.01 : 0.05;
 
     const startSec = Math.min(timeToSeconds(startTime), safeDuration);
@@ -47,6 +48,7 @@ export function DragTimeline({
 
     const handleStartHandlePointerDown = (e: React.PointerEvent) => {
         e.stopPropagation();
+        if (!timelineReady) return;
         if (e.button !== 0) return;
         e.currentTarget.setPointerCapture(e.pointerId);
         setIsDragging("start");
@@ -54,19 +56,21 @@ export function DragTimeline({
 
     const handleEndHandlePointerDown = (e: React.PointerEvent) => {
         e.stopPropagation();
+        if (!timelineReady) return;
         if (e.button !== 0) return;
         e.currentTarget.setPointerCapture(e.pointerId);
         setIsDragging("end");
     };
 
     const handleTrackPointerDown = (e: React.PointerEvent) => {
+        if (!timelineReady) return;
         if (e.button !== 0) return;
         e.currentTarget.setPointerCapture(e.pointerId);
         const time = getTimeFromPointer(e.clientX);
         dragAnchorRef.current = time;
         setIsDragging("create");
 
-        let targetEnd = Math.min(safeDuration, time + 1.0);
+        const targetEnd = Math.min(safeDuration, time + 1.0);
         let targetStart = time;
         if (targetEnd === safeDuration && safeDuration > 1.0) {
             targetStart = Math.max(0, safeDuration - 1.0);
@@ -107,7 +111,7 @@ export function DragTimeline({
     };
 
     const handleKeyDown = (e: React.KeyboardEvent, target: "start" | "end") => {
-        let keyStep = e.shiftKey ? 1.0 : step;
+        const keyStep = e.shiftKey ? 1.0 : step;
         let nextStart = startSec;
         let nextEnd = endSec;
 
@@ -161,7 +165,7 @@ export function DragTimeline({
             >
                 {/* Selected Range Highlight */}
                 <div
-                    className="absolute h-full rounded-full bg-primary transition-all"
+                    className="absolute h-full rounded-full bg-primary"
                     style={{ left: `${startPct}%`, width: `${Math.max(0.5, endPct - startPct)}%` }}
                 />
 

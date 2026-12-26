@@ -59,7 +59,6 @@ export function BulkQueueDashboard({
             <div className="mt-1 flex flex-col gap-2.5 max-h-[320px] overflow-y-auto pr-1">
                 <AnimatePresence mode="popLayout">
                     {statuses.map((item, index) => {
-                        const isPending = item.status === "pending";
                         const isRunning = item.status === "running" || item.status === "queued";
                         const isReady = item.status === "ready";
                         const isError = item.status === "error";

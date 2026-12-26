@@ -59,8 +59,8 @@ vi.mock('motion/react', () => ({
     AnimatePresence: ({ children }: any) => <>{children}</>,
 }));
 
-vi.mock('@/components/editor/TimelineSlider', () => ({
-    TimelineSlider: ({ duration, startTime, endTime }: any) => (
+vi.mock('@/components/editor/DragTimeline', () => ({
+    DragTimeline: ({ duration, startTime, endTime }: any) => (
         <div data-testid="timeline-slider">
             Slider Dur: {duration} Start: {startTime} End: {endTime}
         </div>

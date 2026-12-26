@@ -82,7 +82,10 @@ export function createCacheKey(url: string): string {
     // Extract video ID from YouTube URL for consistent caching
     try {
         const urlObj = new URL(url);
-        const videoId = urlObj.searchParams.get('v') || urlObj.pathname.split('/').pop();
+        const parts = urlObj.pathname.split("/").filter(Boolean);
+        const videoId =
+            urlObj.searchParams.get("v") ||
+            (parts[0] === "shorts" || parts[0] === "live" || parts[0] === "embed" ? parts[1] : parts.pop());
         return `metadata:${videoId}`;
     } catch {
         // Fallback to full URL if parsing fails

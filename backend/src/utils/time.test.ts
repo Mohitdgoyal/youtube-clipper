@@ -31,4 +31,9 @@ describe("secondsToTime", () => {
     test("handles fractional seconds", () => {
         expect(secondsToTime(1.5)).toBe("00:00:01.500");
     });
+
+    test("does not emit 60 seconds after millisecond rounding", () => {
+        expect(secondsToTime(59.9996)).toBe("00:01:00.000");
+        expect(secondsToTime(3599.9996)).toBe("01:00:00.000");
+    });
 });

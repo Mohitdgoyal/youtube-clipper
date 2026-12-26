@@ -67,6 +67,6 @@ describe('ClipForm Smoke Test', () => {
 
     it('renders correctly', () => {
         render(<ClipForm {...defaultProps} />);
-        expect(screen.getByPlaceholderText('Paste a YouTube link…')).toBeTruthy();
+        expect(screen.getByPlaceholderText('https://www.youtube.com/watch?v=...')).toBeTruthy();
     });
 });

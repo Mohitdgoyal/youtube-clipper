@@ -105,6 +105,12 @@ const stmtDeleteOldJobs = db.prepare(`DELETE FROM jobs WHERE created_at < ?`);
 const stmtListStoragePaths = db.prepare(
     `SELECT storage_path FROM jobs WHERE storage_path IS NOT NULL`
 );
+const stmtSelectProcessingJobs = db.prepare(
+    `SELECT id, storage_path FROM jobs WHERE status = 'processing'`
+);
+const stmtFailProcessingJobs = db.prepare(
+    `UPDATE jobs SET status = 'error', error = ?, stage = NULL WHERE status = 'processing'`
+);
 
 function ensureUserExists(userId: string) {
     if (seededUsers.has(userId)) return;
@@ -186,6 +192,15 @@ export const dbService = {
     async listStoragePaths(): Promise<string[]> {
         const rows = stmtListStoragePaths.all() as { storage_path: string }[];
         return rows.map((r) => r.storage_path).filter(Boolean);
+    },
+
+    /** In-memory workers die on restart; mark leftover processing rows as failed. */
+    async failAbandonedJobs(message: string): Promise<Pick<JobRow, "id" | "storage_path">[]> {
+        const rows = stmtSelectProcessingJobs.all() as Pick<JobRow, "id" | "storage_path">[];
+        if (rows.length > 0) {
+            stmtFailProcessingJobs.run(message);
+        }
+        return rows;
     },
 
     /** @param cutoffMs unix timestamp in milliseconds */

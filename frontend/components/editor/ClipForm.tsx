@@ -259,7 +259,7 @@ export default function ClipForm({
     url, setUrl, startTime, setStartTime, endTime, setEndTime,
     addSubs, setAddSubs, loading, progress = 0, stage = "Processing", handleSubmit, onCancel,
     formats, selectedFormat, setSelectedFormat,
-    selectedCodec = "h264", setSelectedCodec, availableCodecs = ["h264", "vp9", "av1"],
+    selectedCodec = "h264", setSelectedCodec, availableCodecs = ["h264"],
     isBulk, setIsBulk, bulkTimestamps, setBulkTimestamps,
     bulkLineStatuses = [],
     onCancelBulkClip,
@@ -301,7 +301,7 @@ export default function ClipForm({
                 )}
 
                 <AnimatePresence>
-                    {loading && (
+                    {loading && !isBulk && (
                         <motion.div
                             initial={{ height: 0, opacity: 0 }}
                             animate={{ height: "auto", opacity: 1 }}
@@ -401,9 +401,15 @@ export default function ClipForm({
                                 onChange={(e) => setSelectedCodec?.(e.target.value)}
                                 className="h-12 w-full cursor-pointer appearance-none rounded-2xl border border-border/80 bg-background/70 px-4 pr-10 text-sm outline-none transition-shadow focus:ring-2 focus:ring-primary/20"
                             >
-                                <option value="h264">H.264 (MP4) — Fastest, Compatible</option>
-                                <option value="vp9">VP9 (WebM) — High Quality</option>
-                                <option value="av1">AV1 (MP4) — Best Quality</option>
+                                {availableCodecs.includes("h264") && (
+                                    <option value="h264">H.264 (MP4) — Fastest, Compatible</option>
+                                )}
+                                {availableCodecs.includes("vp9") && (
+                                    <option value="vp9">VP9 (WebM) — High Quality</option>
+                                )}
+                                {availableCodecs.includes("av1") && (
+                                    <option value="av1">AV1 (MP4) — Best Quality</option>
+                                )}
                             </select>
                             <ChevronDown className="pointer-events-none absolute right-3 top-1/2 h-4 w-4 -translate-y-1/2 text-muted-foreground" />
                         </div>

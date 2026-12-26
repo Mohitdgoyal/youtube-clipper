@@ -5,6 +5,7 @@ import { Timer, Scissors } from "lucide-react";
 import { getVideoId, timeToSeconds, secondsToTime } from "@/lib/utils";
 import { DragTimeline } from "@/components/editor/DragTimeline";
 import { KeyboardShortcutsInfo } from "@/components/editor/KeyboardShortcutsInfo";
+import { type StoryboardSpec } from "@/components/editor/ThumbnailStrip";
 import { Skeleton } from "@/components/ui/skeleton";
 
 const YouTube = lazy(() => import("react-youtube"));
@@ -15,7 +16,7 @@ interface VideoPreviewProps {
     url: string;
     startTime?: string;
     endTime?: string;
-    storyboards?: any;
+    storyboards?: StoryboardSpec[] | Record<string, StoryboardSpec> | null;
     onSetStartTime: (time: string, isSeek?: boolean) => void;
     onSetEndTime: (time: string) => void;
 }
@@ -82,16 +83,18 @@ function VideoPreview({
         }
     };
 
-    const handleTimelineChange = (newStart: string, newEnd: string) => {
-        const s = timeToSeconds(newStart);
-        if (newStart !== startTime) {
+    const handleTimelineChange = useCallback((newStart: string, newEnd: string) => {
+        const startChanged = newStart !== startTime;
+        const endChanged = newEnd !== endTime;
+        if (startChanged) {
             onSetStartTime(newStart);
-            seekTo(s);
+            seekTo(timeToSeconds(newStart));
         }
-        if (newEnd !== endTime) {
+        if (endChanged) {
             onSetEndTime(newEnd);
+            if (!startChanged) seekTo(timeToSeconds(newEnd));
         }
-    };
+    }, [startTime, endTime, onSetStartTime, onSetEndTime]);
 
     const isPlayingRef = useRef(isPlaying);
     useEffect(() => {

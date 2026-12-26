@@ -16,6 +16,7 @@ import { deleteJobArtifacts } from "../utils/job-files";
 import { rateLimit } from "../middleware/rate-limit.middleware";
 import { JobUpdate } from "../types/job";
 import { CODEC_CONFIGS, CodecId } from "../utils/codec-config";
+import { getCodecEncoder } from "../utils/ffmpeg-encoder";
 
 const router = Router();
 
@@ -54,6 +55,7 @@ type JobSnapshot = {
 const jobSnapshots = new Map<string, JobSnapshot>();
 /** Jobs that already emitted ready/error — ignore late progress-only publishes */
 const terminalJobs = new Set<string>();
+const lastProgressDbWrite = new Map<string, number>();
 
 function getOrCreateSnapshot(id: string): JobSnapshot | null {
     if (terminalJobs.has(id)) return null;
@@ -102,12 +104,20 @@ async function publishJobUpdate(id: string, data: JobUpdate): Promise<void> {
         return;
     }
 
-    // Progress ticks: SSE only — skip SQLite on every 1% (was a major I/O tax during long downloads)
+    // Progress ticks: SSE immediately; persist to SQLite at most every 2s so poll/GET stay useful
     if (progressOnly) {
         const snap = terminalJobs.has(id) ? null : getOrCreateSnapshot(id);
         if (snap) {
             snap.progress = data.progress ?? snap.progress;
             jobEvents.emit(id, snapshotToPayload(snap));
+            const now = Date.now();
+            const last = lastProgressDbWrite.get(id) ?? 0;
+            if (now - last >= 2000) {
+                lastProgressDbWrite.set(id, now);
+                void dbService.updateJob(id, { progress: snap.progress }).catch((err: unknown) => {
+                    console.warn(`Progress persist failed for ${id}:`, err);
+                });
+            }
         }
         return;
     }
@@ -142,18 +152,8 @@ async function publishJobUpdate(id: string, data: JobUpdate): Promise<void> {
     if (isTerminalStatus(snap.status)) {
         terminalJobs.add(id);
         jobSnapshots.delete(id);
+        lastProgressDbWrite.delete(id);
     }
-}
-
-function toEventPayload(job: NonNullable<Awaited<ReturnType<typeof dbService.getJob>>>): JobEventPayload {
-    return {
-        status: job.status,
-        stage: job.stage,
-        progress: job.progress ?? 0,
-        error: job.error,
-        url: clientDownloadUrl(job.public_url),
-        storagePath: job.storage_path,
-    };
 }
 
 router.post("/clip", rateLimit({ windowMs: 60_000, max: 60, name: "clip" }), async (req, res) => {
@@ -244,7 +244,7 @@ router.post("/clip", rateLimit({ windowMs: 60_000, max: 60, name: "clip" }), asy
                     onProgress: updateProgress,
                 });
 
-                const storagePath = `clip-${id}.${ext}`;
+                let storagePath = `clip-${id}.${ext}`;
                 let publicUrl: string;
 
                 if (!needsPostProcess) {
@@ -257,7 +257,12 @@ router.post("/clip", rateLimit({ windowMs: 60_000, max: 60, name: "clip" }), asy
                     updateProgress(100);
                     publicUrl = storageService.getPublicUrl(storagePath);
                 } else {
-                    const fastPath = path.join(UPLOADS_DIR, `clip-${id}-fast.${ext}`);
+                    const subtitlesExistProbe = !!(subtitles && fs.existsSync(inputPath.replace(new RegExp(`\\.${ext}$`), ".en.vtt")));
+                    const encodePlan = subtitlesExistProbe ? getCodecEncoder(codec) : null;
+                    const outExt = encodePlan?.container ?? ext;
+                    storagePath = `clip-${id}.${outExt}`;
+                    const fastName = `clip-${id}-fast.${outExt}`;
+                    const fastPath = path.join(UPLOADS_DIR, fastName);
                     const subPath = inputPath.replace(new RegExp(`\\.${ext}$`), ".en.vtt");
                     const subtitlesExist = !!(subtitles && fs.existsSync(subPath));
 
@@ -271,7 +276,7 @@ router.post("/clip", rateLimit({ windowMs: 60_000, max: 60, name: "clip" }), asy
                     await videoService.processWithFFmpeg(inputPath, fastPath, {
                         subtitles: subtitlesExist,
                         subPath: subtitlesExist ? subPath : undefined,
-                        codecId: codec,
+                        codecId: encodePlan?.codecId ?? codec,
                         signal: controller.signal,
                         onProgress: updateProgress,
                         durationSeconds: clipDurationSec || durationSeconds,
@@ -288,7 +293,7 @@ router.post("/clip", rateLimit({ windowMs: 60_000, max: 60, name: "clip" }), asy
                     }
 
                     await publishJobUpdate(id, { stage: "uploading" });
-                    publicUrl = await storageService.finalizeLocalFile(`clip-${id}-fast.${ext}`, storagePath);
+                    publicUrl = await storageService.finalizeLocalFile(fastName, storagePath);
                 }
 
                 finalJobStatus = {
@@ -350,6 +355,13 @@ router.post("/clip", rateLimit({ windowMs: 60_000, max: 60, name: "clip" }), asy
             }
             console.error(`Unhandled clip job queue error for ${id}:`, err);
             jobRuntime.unregister(id);
+            if (!terminalJobs.has(id)) {
+                await deleteJobArtifacts(id);
+                await publishJobUpdate(id, {
+                    status: "error",
+                    error: err instanceof Error ? err.message : "Clip job failed unexpectedly",
+                });
+            }
         });
 
     return res.status(202).json({ id });
@@ -449,7 +461,7 @@ router.get("/clip/:id/download", async (req, res) => {
         return res.status(404).json({ error: "File not found" });
     }
 
-    const ext = job.codec === "vp9" ? ".webm" : ".mp4";
+    const ext = path.extname(safeName).toLowerCase() === ".webm" ? ".webm" : ".mp4";
     const contentType = ext === ".webm" ? "video/webm" : "video/mp4";
     const filename = (req.query.filename as string) || `clip${ext}`;
 
